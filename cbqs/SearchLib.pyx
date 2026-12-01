@@ -522,6 +522,10 @@ cpdef run_sampling(Model mod, object callback, not_stop: list[int], bint track_h
 	# Share ctx with incumbents for monte carlo sampler calls
 	inc._set_ctx(ctx)
 
+	# bd dgn: the per-round log rides the track_history switch (pure
+	# instrumentation in ctg; off => nothing allocated, worker_rounds == []).
+	ctx.round_log_enabled = track_history
+
 	# Set up per-thread callback state for history tracking
 	if track_history:
 		tid = threading.get_ident()
@@ -572,6 +576,17 @@ cpdef run_sampling(Model mod, object callback, not_stop: list[int], bint track_h
 			history = list(_solve_states[threading.get_ident()].history)
 		else:
 			history = []
+
+		# bd dgn: this worker's round log -> (j, oracles, improved, value, stage),
+		# converted once here while ctx is alive (no per-round Python callback).
+		# value uses the worker_histories convention; None == no feasible
+		# objective-valued incumbent held after that round.
+		rounds_log = []
+		for k in range(ctx.round_log_len):
+			rounds_log.append((
+				ctx.round_log[k].j, 2 * ctx.round_log[k].j + 1, bool(ctx.round_log[k].improved),
+				mod._value_from_raw(ctx.round_log[k].value) if ctx.round_log[k].has_value else None,
+				ctx.round_log[k].stage))
 
 		cur_sol.get_x()
 		arr = []
@@ -635,7 +650,8 @@ cpdef run_sampling(Model mod, object callback, not_stop: list[int], bint track_h
 		# bd lif). Read here while ctx is still alive (the finally below frees it).
 		# solve() reduces it max-over-workers into mod->runtime, replacing the racy
 		# unlocked shared mod->runtime write ctg used to do every iteration.
-		return cur_sol, <unsigned long long> ctx.oracle_count, feasible, arr, t_total, incumb, history, preprocessing_time_ms, branch_diag, <double> ctx.runtime
+		# Index 10 is this worker's per-round log (bd dgn), [] when track_history is off.
+		return cur_sol, <unsigned long long> ctx.oracle_count, feasible, arr, t_total, incumb, history, preprocessing_time_ms, branch_diag, <double> ctx.runtime, rounds_log
 	finally:
 		# Clean up per-thread state
 		if track_history:

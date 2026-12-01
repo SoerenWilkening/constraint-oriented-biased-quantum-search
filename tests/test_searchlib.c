@@ -4,6 +4,7 @@
 #include <cmocka.h>
 
 #include <stdint.h>
+#include <string.h>   /* memcpy (bd dgn round-log test) */
 
 #include "SearchLib.h"
 #include "model.h"
@@ -1034,6 +1035,93 @@ static void test_csearch_opt_diagnostics_flips(void **state) {
     assert_true(flip_sumsq * cand >= flip_sum * flip_sum);            /* squares identity; sumsq!=sum guard */
 }
 
+/* ---------- bd dgn: per-round log (ctx->round_log) ---------- */
+
+/* One ctg run on the covering model (infeasible 0^n start => stages 1, 2 and 3)
+ * with the round log on or off. Returns the oracle count; the final state,
+ * callback stream and (when on) the log stay in the out-params for comparison. */
+static size_t run_round_log_case(int log_on, int64_t *final_profit, uint64_t *final_bits,
+                                 ctg_round_t *rounds, size_t *n_rounds) {
+    model_t *mod = build_covering_5var();
+    mod->M = 2000;
+    mod->opt_switch_oracles = 1500; /* ~500 stage-2 (fixed j=1) rounds => the log must grow past its first 256 */
+    int zeros[5] = {0, 0, 0, 0, 0};
+    state_t *cur_sol = init_state(0, zeros, 5);
+    solver_ctx_t *ctx = solver_ctx_create();
+    ctx->seed = 0x5151ULL;
+    ctx->round_log_enabled = log_on;
+    solver_ctx_init_prng(ctx);
+    incumbents_t *inc = init_incumbents(5, cur_sol);
+
+    cb_count = 0;
+    ctg(ctx, mod, cur_sol, counting_callback, inc);
+
+    size_t oracles = ctx->oracle_count;
+    *final_profit = cur_sol->tot_profit;
+    *final_bits = cur_sol->vector.part[0];
+    *n_rounds = ctx->round_log_len;
+    assert_true(ctx->round_log_len <= 2000);     /* every round charges >= 1 */
+    if (ctx->round_log_len) memcpy(rounds, ctx->round_log, ctx->round_log_len * sizeof(ctg_round_t));
+
+    free_incumbents(inc);
+    free_state(cur_sol, 1);
+    solver_ctx_free(ctx);
+    free_model(mod);
+    return oracles;
+}
+
+static void test_round_log(void **state) {
+    (void)state;
+    static ctg_round_t rounds[2000], none[2000];
+    int64_t profit_on, profit_off;
+    uint64_t bits_on, bits_off;
+    size_t n_on, n_off;
+
+    /* OFF (the default for raw-API callers): nothing is recorded. */
+    size_t oracles_off = run_round_log_case(0, &profit_off, &bits_off, none, &n_off);
+    assert_int_equal(n_off, 0);
+    size_t cb_off = cb_count;
+    int64_t cb_values_off[CB_CAP]; size_t cb_oracles_off[CB_CAP];
+    memcpy(cb_values_off, cb_values, sizeof cb_values_off);
+    memcpy(cb_oracles_off, cb_oracles, sizeof cb_oracles_off);
+
+    /* ON: pure instrumentation -- identical oracle count, final state and
+     * incumbent stream (CLAUDE.md §1.2: the log may not perturb the search). */
+    size_t oracles_on = run_round_log_case(1, &profit_on, &bits_on, rounds, &n_on);
+    assert_int_equal(oracles_on, oracles_off);
+    assert_int_equal(profit_on, profit_off);
+    assert_true(bits_on == bits_off);
+    assert_int_equal(cb_count, cb_off);
+    size_t recorded = cb_count < CB_CAP ? cb_count : CB_CAP;
+    assert_memory_equal(cb_values, cb_values_off, recorded * sizeof cb_values[0]);
+    assert_memory_equal(cb_oracles, cb_oracles_off, recorded * sizeof cb_oracles[0]);
+
+    /* The log accounts for EVERY charged oracle: sum(2j+1) == ctx->oracle_count,
+     * and the rounds flagged (improved && has_value) are exactly the callback
+     * events, value and cumulative-oracle stamp alike. */
+    size_t cum = 0, k = 0;
+    int seen[4] = {0, 0, 0, 0};
+    assert_true(n_on > 256);    /* exercises the realloc growth path (ASan) */
+    for (size_t i = 0; i < n_on; i++) {
+        assert_true(rounds[i].j >= 0);
+        assert_true(rounds[i].stage >= 1 && rounds[i].stage <= 3);
+        seen[rounds[i].stage] = 1;
+        if (rounds[i].stage == 2) assert_int_equal(rounds[i].j, 1);
+        cum += 2 * (size_t) rounds[i].j + 1;
+        if (rounds[i].improved && rounds[i].has_value) {
+            assert_true(k < recorded);
+            assert_int_equal(rounds[i].value, cb_values[k]);
+            assert_int_equal(cum, cb_oracles[k]);
+            k++;
+        }
+    }
+    assert_int_equal(cum, oracles_on);
+    assert_int_equal(k, cb_count);
+    assert_true(seen[1] && seen[2] && seen[3]);
+    /* infeasible start: no objective-valued incumbent before the first round ends */
+    assert_int_equal(rounds[0].stage, 1);
+}
+
 int main(void) {
     const struct CMUnitTest tests[] = {
         cmocka_unit_test(test_init_incumbents),
@@ -1052,6 +1140,7 @@ int main(void) {
         cmocka_unit_test(test_decision_touch_bothinf_taxonomy),
         cmocka_unit_test(test_decision_touch_forced_taxonomy),
         cmocka_unit_test(test_decision_touch_ctg_phases),
+        cmocka_unit_test(test_round_log),
     };
     return cmocka_run_group_tests(tests, NULL, NULL);
 }

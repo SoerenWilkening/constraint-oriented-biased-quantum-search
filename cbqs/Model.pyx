@@ -878,7 +878,7 @@ or {self.runtime}s sampling
 		)
 
 		reset_c_flags()
-		# res[i] = (cur_sol, oracle_count_i, feasible, arr, t_total, incumb, history, preprocessing_time_ms, branch_diag, worker_runtime_s)
+		# res[i] = (cur_sol, oracle_count_i, feasible, arr, t_total, incumb, history, preprocessing_time_ms, branch_diag, worker_runtime_s, rounds_log)
 		# res[i][1] is worker i's own race-free oracle count. Portfolio cost
 		# convention (NORTHSTAR §6/§11): each worker is capped at T(n) and scored
 		# best-of-P, so the reported oracle cost is the per-worker budget ~T(n).
@@ -933,6 +933,8 @@ or {self.runtime}s sampling
 		# Same (value, oracle, elapsed_s) schema; `history` above is exactly
 		# their running-max merge.
 		worker_histories = [list(r[6]) for r in res] if track_history else []
+		# bd dgn: per-worker round logs, same worker order (see OptimizeResult).
+		worker_rounds = [r[10] for r in res] if track_history else []
 
 		# Extract solution array from global_opt
 		cdef int n_bits = self.mod[0].global_opt[0].vector.bits
@@ -1037,6 +1039,7 @@ or {self.runtime}s sampling
 			final_incumbents=final_incumbents,
 			branch_diagnostics=branch_diagnostics,
 			worker_histories=worker_histories,
+			worker_rounds=worker_rounds,
 		)
 
 		return result
