@@ -59,16 +59,16 @@ candidate schedule violates one of these, stop and reconsider — do not "make i
 - **§1.5 Scale-invariance.** Levers are parameterized by a **target radius `r`**, with `bias = n/r − 2`,
   so the neighborhood is radius-`r` at *every* `n`. Do not use `bias = n/d` directly (it is compressed
   38–56% at small `n`). The realized Hamming-radius distribution and free-decision fraction `f(n)` must be
-  statistically indistinguishable across `n`. **Beware:** enabling `branching_weights` silently rescales
-  the radius via the shared `factor_sum` (§5) — a tuning change that flips weights on/off changes the
-  neighborhood size without touching `bias`.
+  statistically indistinguishable across `n`. (Fixed by M0f, re-verified 2026-12-01: `branching_weights`
+  are an additive logit offset and no longer enter `factor_sum`, so flipping weights on/off does not
+  rescale the base radius — §5.)
 - **§1.6 No per-candidate recompilation.** Schedules, `variable_order`, and the per-variable logit are
   **runtime data** propagated via `_propagate_phase_params` → per-phase C setters. The handful of C edits
   (sigmoid+clamp in `BranchingFunction`, the `opt_switch_oracles` hook, oracle accounting) are **one-time
   infrastructure**, not per-candidate. Any design that recompiles C per candidate is wrong.
 - **§1.7 Bounded decisions.** The exploratory stage must keep `value ∈ (ε, 1−ε)` *by construction*
-  (the sigmoid+clamp reparameterization). This is a **deliverable, not a current fact** — `value` is
-  unclamped today (§5).
+  (the sigmoid+clamp reparameterization). Delivered by M0f: `base` and `value` both pass `branch_clamp`
+  (`Branching.h`, re-verified 2026-12-01).
 
 ---
 
@@ -178,14 +178,15 @@ Each entry: **location → why dangerous → how to detect.** These are the land
   trajectory: zero portfolio diversity. → **Detect:** 2 workers, fixed master seed → assert distinct
   incumbent trajectories. (Fix: plumb a `worker_id` through `run_sampling` into a non-zero `thread_id` or
   per-worker `ctx->seed`.)
-- **Bias blend silently rescales the radius.** `BranchingFunction` (`Branching.h:88–109`) is a single
-  shared-denominator convex average; enabling `branching_weights` changes `factor_sum` from 1→2, halving
-  the bias term and inflating the radius (the "~4 → ~n/2 at n=3000" failure). `value` is **not clamped**
-  (`Branching.h:104–118`) — signed normalized weights can push it outside `[0,1]`, silently forcing an
-  assignment. → **Detect:** golden value `BranchingFunction(i,0,0,0) == 6/7` at `bias=5` (flip prob `1/7`);
-  a fixed-`r` sweep over `n` asserting realized mean-flips/`n` is constant. This is where the **sigmoid+clamp**
-  reparameterization lands — and you must remove the weight term from the convex sum (stop adding
-  `branching_factor` to `factor_sum`) or the baseline `θ_i=0` won't recover exactly.
+- **Bias blend / radius rescale (FIXED by M0f; re-verified against source 2026-12-01).** Historically
+  `BranchingFunction` was one shared-denominator convex average, so enabling `branching_weights` moved
+  `factor_sum` 1→2 and inflated the radius (the "~4 → ~n/2 at n=3000" failure), and `value` was unclamped.
+  Today `factor_sum = bias_factor + look_ahead_factor` only; the per-variable weight is an **additive
+  logit offset** (`value = σ(logit(base) + branching_factor·θ_i)`), `base` and `value` are both
+  `branch_clamp`ed, and an exactly-zero offset returns `base` with no sigmoid round-trip. **Do not
+  reintroduce** the weight term into the convex sum. → **Detect:** golden value
+  `BranchingFunction(i,0,0,0) == 6/7` at `bias=5` (flip prob `1/7`); a fixed-`r` sweep over `n` asserting
+  realized mean-flips/`n` is constant.
 - **Dead look-ahead term.** Every one of the 7 `BranchingFunction` call sites passes `diffcount=0`, which
   zeroes the look-ahead factor (`Branching.h:82`). The live blend is effectively **2-term**, not 3. A tuner
   setting `look_ahead_factor` will see no effect; any change that starts passing real `diffcount`
