@@ -140,6 +140,24 @@ def test_log_is_seed_deterministic():
     assert sum(e[1] for e in a.worker_rounds[0]) == a.oracle_calls
 
 
+@pytest.mark.parametrize("covering", [False, True], ids=["feasible_start", "infeasible_start"])
+def test_oracle_sum_per_worker_via_run_sampling(covering):
+    """PER worker: sum(2j+1 over the log) == that worker's own ctx->oracle_count.
+
+    solve() only exposes the max over workers, so drive run_sampling directly
+    (the tests/test_determinism.py pattern): r[1] is the worker's oracle count,
+    r[10] its round log."""
+    from cbqs.SearchLib import run_sampling
+    m = _build_model(covering=covering, num_workers=1)
+    m.solve()  # populates the C model_t budget/phase fields run_sampling reads
+    for worker_id in range(WORKERS):
+        m.reset()
+        m.manual_initial(0, [0] * N)
+        r = run_sampling(m, None, [1], True, 0.0, worker_id)
+        assert r[10], "expected a non-empty round log"
+        assert sum(e[1] for e in r[10]) == r[1]
+
+
 def test_satisfy_log_spans_the_delta_passes():
     """SATISFY calls ctg once per delta on ONE ctx: the log and the oracle
     count accumulate together, so the sum invariant still holds."""

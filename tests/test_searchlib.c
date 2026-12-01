@@ -1040,7 +1040,7 @@ static void test_csearch_opt_diagnostics_flips(void **state) {
 /* One ctg run on the covering model (infeasible 0^n start => stages 1, 2 and 3)
  * with the round log on or off. Returns the oracle count; the final state,
  * callback stream and (when on) the log stay in the out-params for comparison. */
-static size_t run_round_log_case(int log_on, int64_t *final_profit, uint64_t *final_bits,
+static size_t run_round_log_case(int log_on, callback_t cb, int64_t *final_profit, uint64_t *final_bits,
                                  ctg_round_t *rounds, size_t *n_rounds) {
     model_t *mod = build_covering_5var();
     mod->M = 2000;
@@ -1054,13 +1054,18 @@ static size_t run_round_log_case(int log_on, int64_t *final_profit, uint64_t *fi
     incumbents_t *inc = init_incumbents(5, cur_sol);
 
     cb_count = 0;
-    ctg(ctx, mod, cur_sol, counting_callback, inc);
+    ctg(ctx, mod, cur_sol, cb, inc);
 
     size_t oracles = ctx->oracle_count;
     *final_profit = cur_sol->tot_profit;
     *final_bits = cur_sol->vector.part[0];
     *n_rounds = ctx->round_log_len;
     assert_true(ctx->round_log_len <= 2000);     /* every round charges >= 1 */
+    if (log_on) {   /* sum(2j+1 over ctx->round_log) == ctx->oracle_count, checked on the LIVE ctx */
+        size_t sum = 0;
+        for (size_t i = 0; i < ctx->round_log_len; i++) sum += 2 * (size_t) ctx->round_log[i].j + 1;
+        assert_int_equal(sum, ctx->oracle_count);
+    }
     if (ctx->round_log_len) memcpy(rounds, ctx->round_log, ctx->round_log_len * sizeof(ctg_round_t));
 
     free_incumbents(inc);
@@ -1078,7 +1083,7 @@ static void test_round_log(void **state) {
     size_t n_on, n_off;
 
     /* OFF (the default for raw-API callers): nothing is recorded. */
-    size_t oracles_off = run_round_log_case(0, &profit_off, &bits_off, none, &n_off);
+    size_t oracles_off = run_round_log_case(0, counting_callback, &profit_off, &bits_off, none, &n_off);
     assert_int_equal(n_off, 0);
     size_t cb_off = cb_count;
     int64_t cb_values_off[CB_CAP]; size_t cb_oracles_off[CB_CAP];
@@ -1087,7 +1092,7 @@ static void test_round_log(void **state) {
 
     /* ON: pure instrumentation -- identical oracle count, final state and
      * incumbent stream (CLAUDE.md §1.2: the log may not perturb the search). */
-    size_t oracles_on = run_round_log_case(1, &profit_on, &bits_on, rounds, &n_on);
+    size_t oracles_on = run_round_log_case(1, counting_callback, &profit_on, &bits_on, rounds, &n_on);
     assert_int_equal(oracles_on, oracles_off);
     assert_int_equal(profit_on, profit_off);
     assert_true(bits_on == bits_off);
@@ -1122,6 +1127,52 @@ static void test_round_log(void **state) {
     assert_int_equal(rounds[0].stage, 1);
 }
 
+/* Records like counting_callback, then requests a stop on its 2nd firing. */
+static void stop_on_second_callback(void *ctx_ptr) {
+    counting_callback(ctx_ptr);
+    if (cb_count == 2) solver_ctx_request_stop((solver_ctx_t *) ctx_ptr);
+}
+
+/* bd dgn: the interrupt exit. The stop is requested from INSIDE the history
+ * callback of an improving round, so ctg finishes that round's bookkeeping
+ * and breaks at the top of the next iteration (solver_ctx_should_stop) BEFORE
+ * charging anything further. The log must still account for every oracle. */
+static void test_round_log_interrupt_exit(void **state) {
+    (void)state;
+    static ctg_round_t rounds[2000], none[2000];
+    int64_t profit_on, profit_off;
+    uint64_t bits_on, bits_off;
+    size_t n_on, n_off;
+
+    size_t oracles_off = run_round_log_case(0, stop_on_second_callback, &profit_off, &bits_off, none, &n_off);
+    assert_int_equal(n_off, 0);
+    assert_int_equal(cb_count, 2);          /* stopped on the 2nd incumbent, no later one */
+
+    /* sum(2j+1 over ctx->round_log) == ctx->oracle_count is asserted on the
+     * live ctx inside run_round_log_case (log_on branch). */
+    size_t oracles_on = run_round_log_case(1, stop_on_second_callback, &profit_on, &bits_on, rounds, &n_on);
+    assert_int_equal(cb_count, 2);
+    assert_int_equal(oracles_on, oracles_off);      /* log ON vs OFF: same charge ... */
+    assert_true(oracles_on < 2000);                 /* ... and the run really was cut short */
+    assert_int_equal(profit_on, profit_off);
+    assert_true(bits_on == bits_off);
+
+    size_t cum = 0;
+    for (size_t i = 0; i < n_on; i++) cum += 2 * (size_t) rounds[i].j + 1;
+    assert_int_equal(cum, oracles_on);
+
+    /* The LAST record is the improving round whose callback requested the
+     * stop: improved == 1 (it accepted a candidate) and has_value == 1 (the
+     * callback only fires for a feasible, objective-valued incumbent), with
+     * the value and end-of-round oracle stamp the callback saw. */
+    assert_true(n_on > 0);
+    const ctg_round_t *last = &rounds[n_on - 1];
+    assert_int_equal(last->improved, 1);
+    assert_int_equal(last->has_value, 1);
+    assert_int_equal(last->value, cb_values[1]);
+    assert_int_equal(cum, cb_oracles[1]);
+}
+
 int main(void) {
     const struct CMUnitTest tests[] = {
         cmocka_unit_test(test_init_incumbents),
@@ -1141,6 +1192,7 @@ int main(void) {
         cmocka_unit_test(test_decision_touch_forced_taxonomy),
         cmocka_unit_test(test_decision_touch_ctg_phases),
         cmocka_unit_test(test_round_log),
+        cmocka_unit_test(test_round_log_interrupt_exit),
     };
     return cmocka_run_group_tests(tests, NULL, NULL);
 }
