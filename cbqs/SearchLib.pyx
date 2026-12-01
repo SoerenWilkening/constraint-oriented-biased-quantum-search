@@ -297,6 +297,7 @@ cdef dict _angle_report_phase(BranchingStats_t *src, bint scheduled, bint satisf
 	cdef bint weighted = False
 	cdef int i
 	cdef double v_exact, th_exact, v_q, th_q
+	cdef bint collapsed = False
 	if st.branching_weights != NULL:
 		for i in range(st.num_weights):
 			if st.branching_factor * st.branching_weights[i] != 0.0:
@@ -315,6 +316,11 @@ cdef dict _angle_report_phase(BranchingStats_t *src, bint scheduled, bint satisf
 		v_q = BranchingFunction(0, 0, 0, 0, &st)
 		# same expression as branch_quantize_angle's coherent branch
 		th_q = (2.0 * eps) * c_round(th_exact / (2.0 * eps))
+		collapsed = th_q == 0.0
+		# bd 0pz: at branch_clamp's bounds the C applies the clamped value, not
+		# the grid angle; report that angle so theta and p_flip agree.
+		if v_q <= 1e-9 or v_q >= 1.0 - 1e-9:
+			th_q = 2.0 * asin(sqrt(1.0 - v_q))
 	reasons = []
 	if weighted:
 		reasons.append("per-variable branching_weights")
@@ -339,6 +345,7 @@ cdef dict _angle_report_phase(BranchingStats_t *src, bint scheduled, bint satisf
 		"value_quantised": None if dither else v_q,
 		"theta_quantised": None if dither else th_q,
 		"p_flip_quantised": None if dither else 1.0 - v_q,
+		"collapsed": None if dither else bool(collapsed),
 	}
 
 cdef dict _angle_report(solver_ctx_t *ctx, bint satisfy):

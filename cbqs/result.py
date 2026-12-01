@@ -174,6 +174,14 @@ class OptimizeResult:
         is on ``theta`` itself (not ``theta/2``, not the probability), origin
         0, round-half-away-from-zero:
         ``theta_q = 2*eps*round(theta/(2*eps))``, ``theta = 2*asin(sqrt(p_flip))``.
+        The C then clamps ``value`` to ``[1e-9, 1 - 1e-9]``; when the clamp
+        binds, ``theta_quantised`` is the clamped angle
+        ``2*asin(sqrt(p_flip_quantised))`` the sampler applies, so
+        ``sin^2(theta_quantised/2) == p_flip_quantised`` always holds.
+        ``collapsed`` (bd 0pz) is ``True`` iff the grid rounded ``theta`` to 0
+        (``eps > theta``: the clamp then gives ``p_flip_quantised == 1e-9`` and
+        the search is effectively forced greedy), ``False`` otherwise
+        (including lever OFF), ``None`` under ``dither``.
         ``uniform`` is ``True`` iff that single angle covers EVERY decision of
         the phase — put ``theta_quantised`` in the circuit. When ``False``
         (``non_uniform_reason`` says why: per-variable ``branching_weights``,

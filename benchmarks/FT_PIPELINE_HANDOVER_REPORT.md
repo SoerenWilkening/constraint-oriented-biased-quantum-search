@@ -78,7 +78,10 @@ p_flip_simulated  = a["p_flip_quantised"]
   `cbqs.phase_params.quantize_angle(value, eps, dither=False, index=0)`, which calls the C quantiser.
 - Your instance (n = 500, bias 125, eps = 0.30*theta/2): exact theta 0.177705, p 0.007874; simulated theta
   0.159935 (= 0.9 x exact), p 0.006381.
-- Known wart: when the angle rounds to zero, `theta_quantised` is 0 while `p_flip_quantised` is the clamped 1e-9.
+- Clamp (bd 0pz): the C clamps the value to [1e-9, 1-1e-9]. When that binds, `theta_quantised` is the clamped
+  angle the sampler applies (`2*asin(sqrt(p_flip_quantised))`), so `sin^2(theta_quantised/2) == p_flip_quantised`
+  always. `collapsed` is True iff the grid rounded the angle to zero (eps > theta: p_flip_quantised = 1e-9,
+  effectively forced greedy); False otherwise, None under dither.
 
 ### Recommendation: smallest safe precision
 
