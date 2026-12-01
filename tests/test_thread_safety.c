@@ -343,6 +343,8 @@ typedef struct {
     uint64_t seed;
     int returned_feasible;
     int final_flag;
+    int log_rounds;          /* bd 0pz: enable ctx->round_log (bd dgn) on this worker */
+    size_t log_len, log_sum, oracle_count;
 } ctg_worker_data_t;
 
 static void *ctg_worker_thread(void *arg) {
@@ -353,11 +355,18 @@ static void *ctg_worker_thread(void *arg) {
 
     solver_ctx_t *ctx = solver_ctx_create();
     ctx->seed = d->seed;
+    ctx->round_log_enabled = d->log_rounds;
     solver_ctx_init_prng(ctx);
 
     incumbents_t *inc = init_incumbents(TS_N, cur_sol);
     d->returned_feasible = ctg(ctx, d->mod, cur_sol, NULL, inc);
     d->final_flag = cur_sol->feasible;
+    /* Read back on the worker thread; the main thread asserts after the join
+     * (cmocka asserts are not thread-safe). */
+    d->log_len = ctx->round_log_len;
+    d->log_sum = 0;
+    for (size_t i = 0; i < ctx->round_log_len; i++) d->log_sum += 2 * (size_t) ctx->round_log[i].j + 1;
+    d->oracle_count = ctx->oracle_count;
 
     free_incumbents(inc);
     free_state(cur_sol, 1);
@@ -382,11 +391,13 @@ static void test_ctg_concurrent_global_opt(void **state) {
         data[i].seed = (uint64_t)(i + 1) * 0x9E3779B97F4A7C15ULL;
         data[i].returned_feasible = 0;
         data[i].final_flag = 0;
+        data[i].log_rounds = 0;
         assert_int_equal(cbqs_thread_create(&threads[i], ctg_worker_thread, &data[i]), 0);
     }
     for (int i = 0; i < TS_THREADS; i++) {
         assert_int_equal(cbqs_thread_join(&threads[i]), 0);
     }
+    for (int i = 0; i < TS_THREADS; i++) assert_int_equal(data[i].log_len, 0);   /* log OFF by default */
 
     /* The contested field is self-consistent: the flag describes the vector. */
     assert_int_equal(mod->global_opt->feasible,
@@ -410,6 +421,37 @@ static void test_ctg_concurrent_global_opt(void **state) {
     free_model(mod);
 }
 
+/* bd 0pz: the same 4-worker topology with the bd dgn per-round log ON in every
+ * worker, so TSan sees the round_log appends/reallocs under real concurrency.
+ * Per worker, sum(2j+1 over its round_log) must equal ITS ctx->oracle_count --
+ * the log is per-ctx, so another worker's rounds may never leak in. */
+static void test_ctg_concurrent_round_log(void **state) {
+    (void)state;
+
+    model_t *mod = ts_build_max_covering_model();
+    ctg_worker_data_t data[TS_THREADS];
+    cbqs_thread_t threads[TS_THREADS];
+    for (int i = 0; i < TS_THREADS; i++) {
+        data[i].mod = mod;
+        data[i].seed = (uint64_t)(i + 1) * 0x9E3779B97F4A7C15ULL;
+        data[i].returned_feasible = 0;
+        data[i].final_flag = 0;
+        data[i].log_rounds = 1;
+        assert_int_equal(cbqs_thread_create(&threads[i], ctg_worker_thread, &data[i]), 0);
+    }
+    for (int i = 0; i < TS_THREADS; i++) {
+        assert_int_equal(cbqs_thread_join(&threads[i]), 0);
+    }
+    for (int i = 0; i < TS_THREADS; i++) {
+        assert_true(data[i].log_len > 0);                        /* anti-vacuity */
+        assert_true(data[i].oracle_count > 0);
+        assert_true(data[i].oracle_count <= (size_t) mod->M);
+        assert_int_equal(data[i].log_sum, data[i].oracle_count);
+    }
+
+    free_model(mod);
+}
+
 int main(void) {
     const struct CMUnitTest tests[] = {
         cmocka_unit_test(test_independent_contexts),
@@ -418,6 +460,7 @@ int main(void) {
         cmocka_unit_test(test_timeout_triggers_stop),
         cmocka_unit_test(test_debug_output),
         cmocka_unit_test(test_ctg_concurrent_global_opt),
+        cmocka_unit_test(test_ctg_concurrent_round_log),
     };
     return cmocka_run_group_tests(tests, NULL, NULL);
 }
