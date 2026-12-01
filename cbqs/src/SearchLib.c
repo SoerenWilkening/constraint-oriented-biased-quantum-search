@@ -105,6 +105,8 @@ static void handle_signal(int signum) {
  *             The callback fires OUTSIDE update_lock on every feasible
  *             worker-local incumbent; the Python wrapper must read the value
  *             from ctx, never from mod->global_opt, on this path),
+ *         ctx->round_log (bd dgn: per-worker, one record per charged round,
+ *             only when ctx->round_log_enabled; pure instrumentation),
  *         mod->global_opt->tot_profit (mutex-protected via update_lock),
  *         mod->global_opt->vector (mutex-protected via update_lock),
  *         mod->global_opt->feasible (mutex-protected via update_lock),
@@ -503,6 +505,39 @@ int ctg(solver_ctx_t *ctx, model_t *mod, state_t *cur_sol, callback_t callback, 
          * the write is race-free without locking, exactly like ctx->oracle_count;
          * solve() reduces it max-over-workers into mod->runtime post-fan-out. */
         ctx->runtime = total_time;
+
+		/* bd dgn: per-round log -- PURE INSTRUMENTATION (no PRNG draw, never
+		 * read by any decision below). Appended HERE, before every `break`
+		 * that follows, so each charged round has exactly one record and
+		 * sum(2j+1 over ctx->round_log) == ctx->oracle_count always holds
+		 * (the charge above is the only one in the solver; the stage-2
+		 * `remaining < 3` break precedes it and so logs nothing). `stage` is
+		 * the stage the round RAN in (the first-feasible handoff and the
+		 * exploit->explore switch below move it afterwards). A non-improving
+		 * round leaves cur_sol untouched, so its value is the incumbent it
+		 * started with; an improving round's value is filled in at the
+		 * history-callback site, after the first-feasible objective recompute. */
+		ctg_round_t *rec = NULL;
+		if (ctx->round_log_enabled) {
+			if (ctx->round_log_len == ctx->round_log_cap) {
+				size_t cap = ctx->round_log_cap ? 2 * ctx->round_log_cap : 256;
+				ctg_round_t *grown = realloc(ctx->round_log, cap * sizeof(ctg_round_t));
+				if (grown == NULL) {
+					/* §2.1 FAIL LOUD: a dropped record would silently break the
+					 * sum-of-oracles invariant the cost model relies on. */
+					fprintf(stderr, "ctg: out of memory growing the round log (bd dgn)\n");
+					abort();
+				}
+				ctx->round_log = grown;
+				ctx->round_log_cap = cap;
+			}
+			rec = &ctx->round_log[ctx->round_log_len++];
+			rec->j = j;
+			rec->stage = (uint8_t) stage;
+			rec->improved = (res != 0);
+			rec->has_value = !res && cur_sol->feasible && profit_is_objective;
+			rec->value = cur_sol->tot_profit;
+		}
 		rounds++;
 
 		/* Periodic stop check (every 256 iterations) */
@@ -608,6 +643,13 @@ int ctg(solver_ctx_t *ctx, model_t *mod, state_t *cur_sol, callback_t callback, 
              * on constraint-violating points. Both are corrections; the
              * byte-identity A/B against ca97941 is what pins the no-op claim,
              * and it is scoped to the models it covers. */
+            /* bd dgn: the SAME predicate as the callback below (minus `callback`
+             * itself), so a worker's history entries are exactly its rounds
+             * with improved && has_value. */
+            if (rec) {
+                rec->has_value = cur_sol->feasible && profit_is_objective;
+                rec->value = cur_sol->tot_profit;
+            }
             if (callback && cur_sol->feasible && profit_is_objective) {
                 ctx->callback_value = cur_sol->tot_profit;
                 callback(ctx);

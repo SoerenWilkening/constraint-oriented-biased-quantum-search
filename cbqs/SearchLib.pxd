@@ -8,6 +8,13 @@ from .Model cimport Model, model_t
 
 # Solver context for per-solve state management
 cdef extern from "src/solver_ctx.h":
+	# bd dgn: one ctg round (per-worker round log)
+	ctypedef struct ctg_round_t:
+		int64_t value
+		int j
+		unsigned char stage
+		unsigned char improved
+		unsigned char has_value
 	# Match the C definition: struct solver_ctx {...}; typedef struct solver_ctx solver_ctx_t;
 	cdef struct solver_ctx:
 		# Only expose fields we need to access from Cython
@@ -19,6 +26,10 @@ cdef extern from "src/solver_ctx.h":
 		size_t oracle_count  # never-reset per-worker cumulative oracle charge (faithful metric)
 		double runtime  # bd lif: per-worker wall-clock telemetry (replaces racy shared mod->runtime)
 		int64_t callback_value  # bd 4uf: this worker's newest feasible incumbent (internal tot_profit), set by ctg before each callback
+		# bd dgn: per-worker round log (one record per charged ctg round when enabled)
+		int round_log_enabled
+		ctg_round_t *round_log
+		size_t round_log_len
 		# M0g (bd 8an.1.7, NORTHSTAR §9): per-worker opt-phase branching diagnostics
 		unsigned long long opt_candidates  # uint64_t - # candidates CSearch_opt generated
 		unsigned long long opt_flip_sum     # uint64_t - Σ realized Hamming radius

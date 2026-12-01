@@ -26,6 +26,16 @@
  *  value was set for this callback invocation" (non-ctg callback sites). */
 #define SOLVER_CTX_CALLBACK_VALUE_UNSET INT64_MIN
 
+/** bd dgn: one amplitude-amplification round of ctg (solver_ctx_t.round_log).
+ *  The round ran `j` Grover iterations and was charged exactly 2j+1 oracles. */
+typedef struct {
+    int64_t value;      /* cur_sol->tot_profit after the round; valid iff has_value */
+    int32_t j;
+    uint8_t stage;      /* ctg stage the round RAN in: 1 find-feasible, 2 opt_sat (fixed j=1), 3 opt */
+    uint8_t improved;   /* search_function accepted a candidate (ctg then resets `rounds`) */
+    uint8_t has_value;  /* cur_sol->feasible && tot_profit holds an OBJECTIVE (the history-callback predicate) */
+} ctg_round_t;
+
 /**
  * @brief Solver context carrying all per-solve mutable state
  *
@@ -124,6 +134,19 @@ struct solver_ctx {
      *  sentinel; the Python side falls back to its legacy single-trajectory
      *  value source for those. */
     int64_t callback_value;
+
+    /** bd dgn: per-round log, one ctg_round_t appended per charged ctg round
+     *  when round_log_enabled (default 0 = off, nothing allocated). PURE
+     *  INSTRUMENTATION: written once per round, never read by any decision, no
+     *  PRNG draw -- the search is bit-for-bit identical with it on or off.
+     *  Per-worker like oracle_count (race-free without locking). Invariant:
+     *  sum(2j+1 over round_log) == oracle_count. 16 bytes/round and every round
+     *  charges >= 1 oracle, so memory is <= 16*M bytes per worker. Owned by the
+     *  ctx; freed in solver_ctx_free. */
+    int round_log_enabled;
+    ctg_round_t *round_log;
+    size_t round_log_len;
+    size_t round_log_cap;
 
     /** Opt-phase branching diagnostics (M0g / bd 8an.1.7, NORTHSTAR §9).
      *  Per-worker observation counters accumulated over EVERY candidate the

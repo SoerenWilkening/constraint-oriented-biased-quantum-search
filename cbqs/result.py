@@ -67,6 +67,72 @@ class OptimizeResult:
         ``(seed, worker_id)``, never steered by the shared incumbent), so
         "P' < P workers" can be evaluated post hoc without re-running. ``[]``
         when ``track_history`` is off or not produced (e.g. local_search).
+    worker_rounds : list of list of tuple
+        bd dgn: the per-worker amplitude-amplification ROUND log, one list per
+        portfolio worker in ``worker_histories`` order (index == ``worker_id``),
+        one entry per round of the ``ctg`` loop, in execution order::
+
+            (j, oracles, improved, value, stage)
+
+        ``j`` (int)
+            Grover iterations of the round. Drawn uniformly from
+            ``0..ceil(1.2**k)`` with ``k`` the rounds since this worker's last
+            improved round (clamped so the round fits the remaining budget
+            ``M``); fixed ``j == 1`` in stage 2. (SATISFY restarts both the
+            schedule and the budget on each of its delta passes; the log is
+            the concatenation of the passes.)
+        ``oracles`` (int)
+            The oracle calls charged for the round, always ``2*j + 1``. This
+            is the ONLY oracle charge in the solver (the initial state, a warm
+            start and the phase switches charge nothing), so per worker
+            ``sum(oracles)`` is exactly that worker's oracle count
+            (``oracle_calls`` is the max over workers) and every history
+            ``oracle`` stamp is a cumulative round boundary. A round cut short
+            by the ``stopping_time`` wall cap is still charged, and logged, in
+            full.
+        ``improved`` (bool)
+            The round accepted a candidate: its phase's search returned a
+            strictly better point for this worker (which restarts the ``j``
+            schedule). "Better" is phase-specific -- constraint violation in
+            stage 1, remaining slack in stage 2, the objective in stage 3.
+        ``value`` (int or None)
+            The worker's incumbent objective after the round, in the
+            ``worker_histories`` value convention, recorded with the same
+            predicate that logs a history entry. ``None`` when the worker
+            holds no feasible point whose objective is tracked at that
+            moment: before first feasibility; from a stage-2 slack-tightening
+            accept up to AND INCLUDING the round that triggers the switch to
+            stage 3 (the objective is re-evaluated only after that round is
+            recorded); an improving round dropped by an interrupt (SIGINT);
+            and throughout a cold-start SATISFY run (its search never sets
+            the feasibility flag, so SATISFY histories are empty too).
+            A worker's ``worker_histories`` stream is exactly its rounds with
+            ``improved and value is not None``, each stamped with the
+            cumulative ``oracles`` at the END of that round -- except that
+            the history collapses a repeat of the immediately preceding
+            logged value (possible when stage 2 lowered the objective and
+            stage 3 climbs back to the first-feasible value), which the round
+            log keeps.
+        ``stage`` (int)
+            The phase the round ran in: ``1`` searching for a first feasible
+            point (``CSearch_sat`` for SATISFY, ``CSearch_opt_sat`` for an
+            OPTIMIZE run with an infeasible start), ``2`` ``opt_sat``
+            tightening of a feasible point (fixed ``j == 1``), ``3`` ``opt``
+            (``CSearch_opt``, objective improvement).
+
+        A round with ``j`` iterations is simulated classically by drawing up
+        to ``4*j*j + 1`` candidates from the biased state preparation and
+        accepting the first improving one. A ``j == 0`` round is therefore
+        "prepare and measure once": exactly ONE classical sample, one oracle
+        charge, accepted iff that single sample improves -- in all three
+        phases (``opt_sample_count``, ``cbqs/src/solver.c``). The only
+        exceptions: with a ``stopping_time`` wall cap, a round entered after
+        the deadline has passed draws ZERO samples (and is still charged),
+        as does a round whose scratch allocation fails.
+        See :meth:`round_stats` for the max ``j`` and the oracle share by ``j``.
+        ``[]`` when ``track_history`` is off or not produced (e.g.
+        local_search). Seed-deterministic like the ``(value, oracle)``
+        projection of the histories; recording it does not alter the search.
     verified : bool or None
         Post-solve verification result. ``None`` if verification was not run.
     violations : list of str or None
@@ -105,6 +171,7 @@ class OptimizeResult:
         "history",
         "final_incumbents",
         "worker_histories",
+        "worker_rounds",
         "verified",
         "violations",
         "num_threads",
@@ -130,6 +197,7 @@ class OptimizeResult:
         final_incumbents=None,
         branch_diagnostics=None,
         worker_histories=None,
+        worker_rounds=None,
     ):
         self.solution = solution
         self.objective = objective
@@ -141,6 +209,7 @@ class OptimizeResult:
         self.history = history
         self.final_incumbents = final_incumbents if final_incumbents is not None else []
         self.worker_histories = worker_histories if worker_histories is not None else []
+        self.worker_rounds = worker_rounds if worker_rounds is not None else []
         self.verified = verified
         self.violations = violations
         self.num_threads = int(num_threads)
@@ -155,6 +224,31 @@ class OptimizeResult:
     def time(self):
         """Total wall-clock time in milliseconds (preprocessing + solve)."""
         return self.preprocessing_time + self.solve_time
+
+    def round_stats(self):
+        """Summarize ``worker_rounds`` for a round-length-aware cost model (bd dgn).
+
+        Returns a dict: ``max_j`` (longest round over all workers),
+        ``max_j_per_worker``, ``oracles`` (total charged over all workers),
+        ``oracles_by_j`` (``{j: oracle calls spent in rounds of that j}``) and
+        ``oracle_share_j0`` (fraction of oracle calls in ``j == 0`` rounds --
+        the single-classical-sample rounds). ``None`` when there is no log.
+        """
+        if not any(self.worker_rounds):
+            return None
+        by_j = {}
+        for rounds in self.worker_rounds:
+            for j, oracles, *_ in rounds:
+                by_j[j] = by_j.get(j, 0) + oracles
+        total = sum(by_j.values())
+        per_worker = [max((r[0] for r in rounds), default=None) for rounds in self.worker_rounds]
+        return {
+            "max_j": max(by_j),
+            "max_j_per_worker": per_worker,
+            "oracles": total,
+            "oracles_by_j": dict(sorted(by_j.items())),
+            "oracle_share_j0": by_j.get(0, 0) / total,
+        }
 
     # ------------------------------------------------------------------
     # Representations
@@ -308,6 +402,7 @@ class OptimizeResult:
             "history": [list(entry) for entry in self.history] if self.history else [],
             "final_incumbents": [list(entry) for entry in self.final_incumbents] if self.final_incumbents else [],
             "worker_histories": [[list(entry) for entry in stream] for stream in self.worker_histories] if self.worker_histories else [],
+            "worker_rounds": [[list(entry) for entry in rounds] for rounds in self.worker_rounds] if self.worker_rounds else [],
             "verified": self.verified,
             "violations": self.violations,
             "num_threads": self.num_threads,

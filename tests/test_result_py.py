@@ -271,6 +271,7 @@ class TestOptimizeResultToDict:
             "history",
             "final_incumbents",
             "worker_histories",  # bd o3f
+            "worker_rounds",  # bd dgn
             "verified",
             "violations",
             "num_threads",

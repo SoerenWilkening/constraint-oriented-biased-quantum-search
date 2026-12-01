@@ -106,6 +106,11 @@ solver_ctx_t *solver_ctx_create(void) {
     ctx->runtime = 0.0;  /* bd lif: per-worker wall-clock telemetry (see solver_ctx.h) */
     /* bd 4uf: no incumbent value until ctg's per-worker callback site sets one. */
     ctx->callback_value = SOLVER_CTX_CALLBACK_VALUE_UNSET;
+    /* bd dgn: per-round log is off (and unallocated) unless the caller opts in. */
+    ctx->round_log_enabled = 0;
+    ctx->round_log = NULL;
+    ctx->round_log_len = 0;
+    ctx->round_log_cap = 0;
     /* Opt-phase branching diagnostics (M0g / bd 8an.1.7) — pure per-worker
      * observation counters, accumulated over the solve (see solver_ctx.h). */
     ctx->opt_candidates = 0;
@@ -161,6 +166,8 @@ void solver_ctx_free(solver_ctx_t *ctx) {
         arena_free(ctx->arena);
         ctx->arena = NULL;
     }
+
+    free(ctx->round_log);   /* bd dgn; NULL when the log was never enabled */
 
     free(ctx);
 }
