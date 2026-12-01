@@ -126,6 +126,8 @@ Write rho = theta_q / theta (flip probability scales as rho^2), with `theta = 2*
 Final merged tree: Python 1137 passed, 0 skipped; C suite 70/70; ASan 70/70; TSan pass. The per-round log
 went through the core-change review (code passed; two extra tests it required are in).
 
-Not covered: the stop path where an improving round is cut at the periodic stop check has no dedicated test;
-no thread-sanitizer test runs with the log enabled (it is per-worker by construction); `tests/test_stress.py`
-was not run.
+Follow-up (bd 0pz): a 4-thread thread-sanitizer test now runs with the log enabled, and `tests/test_stress.py`
+passes. Not covered: the periodic stop check (`SearchLib.c`, `(rounds & 255) == 0`) cutting an improving round
+has no test. It is reachable only by an asynchronous stop (signal or deadline) landing mid-round on the 256th
+round since the last improvement, so no deterministic test can drive it; by source reading such a round is
+logged `improved=True, value=None` and the oracle sum still holds.
