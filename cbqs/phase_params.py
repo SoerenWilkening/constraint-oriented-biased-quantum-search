@@ -324,6 +324,39 @@ def angle_precision_bits(eps):
     return math.log2(math.pi / (2.0 * eps))
 
 
+def quantize_angle(value, eps, dither=False, index=0):
+    """The value CBQS simulates for exact branching ``value`` -- the C function.
+
+    This CALLS the C ``branch_quantize_angle`` (``cbqs/src/Branching.h``), so it
+    is bit-for-bit what the sampler applies. ``value = 1 - p_flip`` is the
+    probability a variable keeps the incumbent's bit; the return is the same
+    quantity after finite R_y synthesis accuracy ``eps`` (radians)::
+
+        theta   = 2*asin(sqrt(1 - value))
+        theta_q = 2*eps*round(theta/(2*eps))      # dither=False: grid on theta,
+                                                  # spacing 2*eps, origin 0,
+                                                  # round half away from zero
+        theta_q = theta + eps*u(index), |u| < 1   # dither=True: per-variable
+        return clamp(1 - sin(theta_q/2)**2, 1e-9, 1 - 1e-9)
+
+    The circuit angle is ``2*asin(sqrt(1 - quantize_angle(...)))``.
+
+    ``result.branch_diagnostics["angle_precision"][phase]`` already reports the
+    single angle for the uniform schedule (no per-variable weights, no dither,
+    no opt radius schedule). Use this function when its ``uniform`` is False:
+    per-variable ``branching_weights`` (first form the exact value
+    ``sigma(logit(value_exact) + branching_factor*w_i)``, then quantize),
+    ``dither=True`` (pass the variable's ``index``), or a bias that changes
+    during the phase (``value = (bias+1)/(bias+2)`` per bias).
+
+    ``eps`` of ``None`` or ``<= 0`` is the lever OFF: returns ``value`` unchanged.
+    """
+    if eps is None or eps <= 0:
+        return value
+    from .SearchLib import _quantize_angle  # lazy: SearchLib imports this module
+    return _quantize_angle(value, eps, bool(dither), index)
+
+
 def t_count_per_rotation(eps):
     """Ross-Selinger T-count to synthesize one R_y to accuracy ``eps``.
 

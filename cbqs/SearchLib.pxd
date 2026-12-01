@@ -6,8 +6,23 @@ from .state cimport *
 # StateProbability declared below via direct extern from Branching.h
 from .Model cimport Model, model_t
 
+# bd hj6: read-only view of the per-phase branching stats + the REAL C
+# quantiser/branching function, so the result can report the angle simulated.
+cdef extern from "src/Branching.h":
+	ctypedef struct BranchingStats_t:
+		double *branching_weights
+		int num_weights
+		double branching_factor
+		double bias
+		double angle_precision_eps
+		int angle_precision_dither
+	double branch_quantize_angle(double value, double eps, int dither, int index)
+	double BranchingFunction(int index, int bit_S, int bit_T, int diffcount, const BranchingStats_t *stats)
+
 # Solver context for per-solve state management
 cdef extern from "src/solver_ctx.h":
+	ctypedef struct opt_radius_schedule_t:
+		int enabled
 	# Match the C definition: struct solver_ctx {...}; typedef struct solver_ctx solver_ctx_t;
 	cdef struct solver_ctx:
 		# Only expose fields we need to access from Cython
@@ -37,6 +52,11 @@ cdef extern from "src/solver_ctx.h":
 		unsigned long long opt_decisions
 		unsigned long long opt_bothinf
 		unsigned long long opt_forced
+		# bd hj6: per-phase stats as actually configured (read-back only)
+		BranchingStats_t branching_stats_sat
+		BranchingStats_t branching_stats_opt_sat
+		BranchingStats_t branching_stats_opt
+		opt_radius_schedule_t opt_radius_schedule
 	ctypedef solver_ctx solver_ctx_t
 	const int64_t SOLVER_CTX_CALLBACK_VALUE_UNSET  # bd 4uf sentinel: callback site did not set a per-worker value
 	solver_ctx_t* solver_ctx_create()
