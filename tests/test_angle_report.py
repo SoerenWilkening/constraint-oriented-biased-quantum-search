@@ -183,3 +183,34 @@ def test_realized_flip_rate_tracks_quantised_not_exact():
     assert predicted == pytest.approx(0.81, abs=0.01)  # distinguishable from 1.0
     realized = quant["radius_mean"] / exact["radius_mean"]
     assert realized == pytest.approx(predicted, rel=0.1)
+
+
+def test_collapse_cliff_fields_consistent():
+    """bd 0pz: eps slightly > theta rounds the grid angle to 0; the C clamps
+    the value to 1 - 1e-9. The reported theta must be the clamped angle the
+    sampler applies (not 0), and ``collapsed`` must flag the cliff."""
+    n = 40
+    theta = 2 * math.asin(math.sqrt(1 / (n / 4 + 2)))
+    res = _solve(n=n, M=50, angle_precision_eps=theta * 1.01)
+    for ph in PHASES:
+        r = res.branch_diagnostics["angle_precision"][ph]
+        assert r["collapsed"] is True
+        assert r["p_flip_quantised"] == pytest.approx(1e-9, rel=1e-6)
+        assert r["theta_quantised"] > 0
+        assert math.sin(r["theta_quantised"] / 2) ** 2 == pytest.approx(
+            r["p_flip_quantised"], rel=1e-6)
+    d = res.to_dict()["angle_precision"]
+    assert d["opt"]["collapsed"] is True
+
+
+@pytest.mark.parametrize("params", [dict(), dict(angle_precision_eps=0.02)])
+def test_not_collapsed_away_from_cliff(params):
+    res = _solve(**params)
+    for ph in PHASES:
+        assert res.branch_diagnostics["angle_precision"][ph]["collapsed"] is False
+    assert res.to_dict()["angle_precision"]["opt"]["collapsed"] is False
+
+
+def test_collapsed_is_none_under_dither():
+    r = _report(angle_precision_eps=0.02, angle_precision_dither=True)["opt"]
+    assert r["collapsed"] is None

@@ -339,7 +339,10 @@ def quantize_angle(value, eps, dither=False, index=0):
         theta_q = theta + eps*u(index), |u| < 1   # dither=True: per-variable
         return clamp(1 - sin(theta_q/2)**2, 1e-9, 1 - 1e-9)
 
-    The circuit angle is ``2*asin(sqrt(1 - quantize_angle(...)))``.
+    The circuit angle is ``2*asin(sqrt(1 - quantize_angle(...)))``. The clamp
+    binds when the grid rounds ``theta`` to 0 (``eps > theta``, the collapse
+    cliff): the sampler then applies ``p_flip = 1e-9``, not 0 -- that clamped
+    angle is the one to compile, not ``theta_q == 0``.
 
     ``result.branch_diagnostics["angle_precision"][phase]`` already reports the
     single angle for the uniform schedule (no per-variable weights, no dither,
