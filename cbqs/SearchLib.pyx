@@ -11,10 +11,11 @@ import numpy as np
 import os
 
 from libc.stdlib cimport srand, calloc, free
+from libc.math cimport asin, sqrt, round as c_round
 from .Constants import *
 from .Constraint cimport new_constraint
 from .Model import Model
-from .phase_params import PhaseParamResolver, DEFAULTS as _PHASE_DEFAULTS, radius_to_bias
+from .phase_params import PhaseParamResolver, DEFAULTS as _PHASE_DEFAULTS, radius_to_bias, angle_precision_bits
 
 # Class containing all the states information and acts as wrapper for C functionality
 
@@ -278,6 +279,76 @@ cdef _set_phase_angle_precision(solver_ctx_t *ctx, str phase, double eps, int di
 	else:
 		solver_ctx_set_opt_angle_precision(ctx, eps, dither)
 
+def _quantize_angle(double value, double eps, bint dither=False, int index=0):
+	"""The C ``branch_quantize_angle`` itself (bd hj6). See phase_params.quantize_angle."""
+	return branch_quantize_angle(value, eps, 1 if dither else 0, index)
+
+cdef dict _angle_report_phase(BranchingStats_t *src, bint scheduled, bint satisfy):
+	"""bd hj6: one phase of ``branch_diagnostics["angle_precision"]``.
+
+	Evaluates the REAL ``BranchingFunction`` on a copy of the worker's stats
+	(weights dropped => the theta_i == 0 base; eps zeroed => exact), so the
+	bias/bias_factor/look-ahead resolution is the C's, not a Python re-guess.
+	"""
+	cdef BranchingStats_t st = src[0]
+	cdef double eps = st.angle_precision_eps
+	cdef bint on = eps > 0.0
+	cdef bint dither = on and st.angle_precision_dither != 0
+	cdef bint weighted = False
+	cdef int i
+	cdef double v_exact, th_exact, v_q, th_q
+	if st.branching_weights != NULL:
+		for i in range(st.num_weights):
+			if st.branching_factor * st.branching_weights[i] != 0.0:
+				weighted = True
+				break
+	st.branching_weights = NULL
+	st.num_weights = 0
+	st.angle_precision_eps = 0.0
+	v_exact = BranchingFunction(0, 0, 0, 0, &st)
+	th_exact = 2.0 * asin(sqrt(1.0 - v_exact))
+	v_q = v_exact
+	th_q = th_exact
+	if on:
+		st.angle_precision_eps = eps
+		st.angle_precision_dither = 0
+		v_q = BranchingFunction(0, 0, 0, 0, &st)
+		# same expression as branch_quantize_angle's coherent branch
+		th_q = (2.0 * eps) * c_round(th_exact / (2.0 * eps))
+	reasons = []
+	if weighted:
+		reasons.append("per-variable branching_weights")
+	if dither:
+		reasons.append("dither (per-variable residual)")
+	if scheduled:
+		reasons.append("opt radius schedule (bias changes between rounds)")
+	if satisfy:
+		reasons.append("SATISFY solve (bias re-set per delta iteration)")
+	return {
+		"enabled": bool(on),
+		"eps": eps if on else None,
+		"dither": bool(dither),
+		"bits": angle_precision_bits(eps) if on else None,
+		"grid_spacing": 2.0 * eps if on else None,
+		"bias": st.bias,
+		"uniform": not reasons,
+		"non_uniform_reason": "; ".join(reasons) if reasons else None,
+		"value_exact": v_exact,
+		"theta_exact": th_exact,
+		"p_flip_exact": 1.0 - v_exact,
+		"value_quantised": None if dither else v_q,
+		"theta_quantised": None if dither else th_q,
+		"p_flip_quantised": None if dither else 1.0 - v_q,
+	}
+
+cdef dict _angle_report(solver_ctx_t *ctx, bint satisfy):
+	return {
+		"sat": _angle_report_phase(&ctx.branching_stats_sat, False, satisfy),
+		"opt_sat": _angle_report_phase(&ctx.branching_stats_opt_sat, False, satisfy),
+		"opt": _angle_report_phase(&ctx.branching_stats_opt,
+		                           ctx.opt_radius_schedule.enabled != 0, satisfy),
+	}
+
 cdef _set_phase_weights(solver_ctx_t *ctx, str phase, weights, int n):
 	"""Set branching_weights for a specific phase on the solver context."""
 	cdef double *bw_ptr = NULL
@@ -445,6 +516,8 @@ cpdef run_sampling(Model mod, object callback, not_stop: list[int], bint track_h
 
 	# Propagate phase-specific branching parameters to solver context
 	_propagate_phase_params(ctx, mod, n)
+	# bd hj6: the angles as configured on THIS worker's ctx, before ctg runs
+	angle_report = _angle_report(ctx, mod.mod[0].solver == SATISFY)
 
 	# Share ctx with incumbents for monte carlo sampler calls
 	inc._set_ctx(ctx)
@@ -556,6 +629,7 @@ cpdef run_sampling(Model mod, object callback, not_stop: list[int], bint track_h
 			"opt_decisions":    <unsigned long long> ctx.opt_decisions,
 			"opt_bothinf":      <unsigned long long> ctx.opt_bothinf,
 			"opt_forced":       <unsigned long long> ctx.opt_forced,
+			"angle_precision":  angle_report,  # bd hj6; solve() hoists it out of per_worker
 		}
 		# Index 9 is this worker's own wall-clock telemetry (ctx.runtime, seconds;
 		# bd lif). Read here while ctx is still alive (the finally below frees it).

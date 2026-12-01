@@ -992,7 +992,9 @@ or {self.runtime}s sampling
 			"opt_flip_sumsq": int(_bd_fsq),
 			"opt_free_sum": int(_bd_free),
 			"decision_touch": _dt,
-			"per_worker": [dict(r[8]) for r in res],
+			"per_worker": [{k: v for k, v in r[8].items() if k != "angle_precision"} for r in res],
+			# bd hj6: the rotation actually simulated, per phase (identical on every worker)
+			"angle_precision": res[0][8]["angle_precision"],
 		}
 
 		# Build OptimizeResult

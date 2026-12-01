@@ -275,6 +275,7 @@ class TestOptimizeResultToDict:
             "violations",
             "num_threads",
             "seed",
+            "angle_precision",  # bd hj6
         }
         assert set(d.keys()) == expected_keys
 

@@ -90,6 +90,31 @@ class OptimizeResult:
         ``touch_fraction`` = bias-consulted decisions / all decisions, with
         both-infeasible consulted ONLY in ``opt_sat`` — ``None`` when the phase
         never ran), and ``per_worker`` (the raw per-worker counter dicts).
+
+        ``angle_precision`` (bd hj6; also ``to_dict()["angle_precision"]``):
+        ``{sat,opt_sat,opt} -> dict`` describing the per-variable rotation
+        ``R_y(theta)`` the solve SIMULATED, read back from the worker's solver
+        context through the C ``BranchingFunction`` (so ``bias`` is the
+        resolved one: ``branching_radius`` -> ``n/r - 2``, else
+        ``branching_bias``, else the ``n/4`` default). Angles in radians;
+        ``p_flip = 1 - value = sin^2(theta/2)`` is the probability a variable
+        leaves the incumbent's bit. Keys: ``enabled`` (lever ON iff
+        ``eps > 0``; when ``False``, ``eps``/``bits``/``grid_spacing`` are
+        ``None`` and every ``*_quantised`` equals its ``*_exact`` bit-for-bit),
+        ``eps`` (gridsynth accuracy as pushed to C), ``dither``, ``bits``
+        (``angle_precision_bits(eps)``), ``grid_spacing`` (``2*eps``),
+        ``bias``, ``value_exact``/``theta_exact``/``p_flip_exact`` and
+        ``value_quantised``/``theta_quantised``/``p_flip_quantised``. The grid
+        is on ``theta`` itself (not ``theta/2``, not the probability), origin
+        0, round-half-away-from-zero:
+        ``theta_q = 2*eps*round(theta/(2*eps))``, ``theta = 2*asin(sqrt(p_flip))``.
+        ``uniform`` is ``True`` iff that single angle covers EVERY decision of
+        the phase — put ``theta_quantised`` in the circuit. When ``False``
+        (``non_uniform_reason`` says why: per-variable ``branching_weights``,
+        ``dither`` — where ``*_quantised`` is ``None`` —, the opt radius
+        schedule, or a SATISFY solve) the reported angle is only the
+        ``theta_i == 0`` base at the configured bias; compute each variable's
+        simulated value with :func:`cbqs.phase_params.quantize_angle`.
         ``None`` when not produced (e.g. the classical ``local_search`` path,
         which never enters the quantum ``opt`` phase).
     """
@@ -312,4 +337,6 @@ class OptimizeResult:
             "violations": self.violations,
             "num_threads": self.num_threads,
             "seed": self.seed,
+            # bd hj6: the simulated rotation per phase (see branch_diagnostics docs)
+            "angle_precision": (self.branch_diagnostics or {}).get("angle_precision"),
         }
